@@ -582,8 +582,20 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             };
             let elapsed = job.start_time.elapsed().as_secs();
             icons::paint(ui.painter(), Rect::from_center_size(c - vec2(0.0, 70.0), vec2(40.0, 40.0)), Icon::Mic, t.accent);
-            ui.painter().text(c - vec2(0.0, 30.0), Align2::CENTER_CENTER, format!("Transcription en cours avec faster-whisper{dots}"), Tokens::semibold(16.0), t.accent);
-            ui.painter().text(c - vec2(0.0, 8.0), Align2::CENTER_CENTER, format!("Traitement audio ({elapsed}s écoulées) · FilmCraft reste 100% fluide"), Tokens::ui(12.0), t.text_dim);
+            ui.painter().text(
+                c - vec2(0.0, 30.0),
+                Align2::CENTER_CENTER,
+                format!("Transcription en cours avec faster-whisper{dots}"),
+                Tokens::semibold(16.0),
+                t.accent,
+            );
+            ui.painter().text(
+                c - vec2(0.0, 8.0),
+                Align2::CENTER_CENTER,
+                format!("Traitement audio ({elapsed}s écoulées) · FilmCraft reste 100% fluide"),
+                Tokens::ui(12.0),
+                t.text_dim,
+            );
 
             let r = Rect::from_center_size(c + vec2(0.0, 26.0), vec2(140.0, 26.0));
             let resp = ui.interact(r, egui::Id::unique("text.transcript.cancel"), Sense::click());
@@ -642,7 +654,14 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         (Icon::Lift, "text.transcript.lift", tl!("Lift selected text"), sel.is_some(), "transcript.lift", range.unwrap_or_default()),
         (Icon::Link, "text.transcript.removeFillers", tl!("Remove filler words"), true, "transcript.removeFillers", json!({})),
         (Icon::Captions, "text.transcript.createCaptions", tl!("Create captions"), true, "transcript.createCaptions", json!({})),
-        (Icon::Mic, "text.transcript.retranscribe", "Re-transcrire avec faster-whisper", !is_busy, "transcript.generate", json!({"force": true, "language": "fr"})),
+        (
+            Icon::Mic,
+            "text.transcript.retranscribe",
+            "Re-transcrire avec faster-whisper",
+            !is_busy,
+            "transcript.generate",
+            json!({"force": true, "language": "fr"}),
+        ),
         (Icon::Trash, "text.transcript.delete", "Supprimer la transcription de la séquence", !is_busy, "transcript.delete", json!({})),
     ];
     for (icon, id, label, enabled, cmd, params) in tools {
@@ -730,10 +749,7 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 }
 
 fn filmcraft_speech_available(app: &FilmcraftApp) -> bool {
-    app.session.transcriber.is_some()
-        || filmcraft_engine::transcript::speech_available()
-        || crate::transcription_bg::find_transcript_script().is_some()
-        || true
+    app.session.transcriber.is_some() || filmcraft_engine::transcript::speech_available() || crate::transcription_bg::find_transcript_script().is_some() || true
 }
 
 /// The track style controls in `r`, wrapping onto more rows when they don't fit; returns the

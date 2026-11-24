@@ -5,9 +5,9 @@
 //! directly into the active session upon completion.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::Arc;
 use std::time::Instant;
 
 use filmcraft_project::{ItemId, ItemKind, MediaRef, Transcript};
@@ -31,11 +31,7 @@ fn find_python_cmd() -> std::process::Command {
         }
     }
     let cand = PathBuf::from(r"C:\Users\romai\AppData\Local\Microsoft\WindowsApps\python.exe");
-    if cand.exists() {
-        std::process::Command::new(cand)
-    } else {
-        std::process::Command::new("python")
-    }
+    if cand.exists() { std::process::Command::new(cand) } else { std::process::Command::new("python") }
 }
 
 /// Locates the `ai-bridge/filmcraft_transcript.py` script.
@@ -46,16 +42,16 @@ pub fn find_transcript_script() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let cand1 = parent.join("../../ai-bridge/filmcraft_transcript.py");
-            if cand1.exists() {
-                return Some(cand1.canonicalize().unwrap_or(cand1));
-            }
-            let cand2 = parent.join("ai-bridge/filmcraft_transcript.py");
-            if cand2.exists() {
-                return Some(cand2.canonicalize().unwrap_or(cand2));
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        let cand1 = parent.join("../../ai-bridge/filmcraft_transcript.py");
+        if cand1.exists() {
+            return Some(cand1.canonicalize().unwrap_or(cand1));
+        }
+        let cand2 = parent.join("ai-bridge/filmcraft_transcript.py");
+        if cand2.exists() {
+            return Some(cand2.canonicalize().unwrap_or(cand2));
         }
     }
     let cand3 = PathBuf::from("ai-bridge/filmcraft_transcript.py");
@@ -100,13 +96,13 @@ pub fn start_transcription(app: &mut FilmcraftApp, params: &Value) -> Result<(),
     }
 
     // If not explicitly passed, prefer active sequence audio clips
-    if raw_items.is_empty() {
-        if let Some(seq) = app.session.active_sequence() {
-            for track in &seq.audio_tracks {
-                for clip in &track.items {
-                    if clip.enabled {
-                        raw_items.push(clip.item);
-                    }
+    if raw_items.is_empty()
+        && let Some(seq) = app.session.active_sequence()
+    {
+        for track in &seq.audio_tracks {
+            for clip in &track.items {
+                if clip.enabled {
+                    raw_items.push(clip.item);
                 }
             }
         }
@@ -119,35 +115,33 @@ pub fn start_transcription(app: &mut FilmcraftApp, params: &Value) -> Result<(),
 
     let mut target_items: Vec<ItemId> = Vec::new();
     for i in raw_items {
-        if let Some((root, _, _)) = app.session.project.resolve_media(i) {
-            if !target_items.contains(&root) {
-                target_items.push(root);
-            }
+        if let Some((root, _, _)) = app.session.project.resolve_media(i)
+            && !target_items.contains(&root)
+        {
+            target_items.push(root);
         }
     }
 
     let mut jobs: Vec<(ItemId, String, PathBuf)> = Vec::new();
     for id in target_items {
-        if let Some(it) = app.session.project.item(id) {
-            if let ItemKind::Media(m) = &it.kind {
-                if let MediaRef::File { path } = &m.media {
-                    let mut p = PathBuf::from(path);
-                    if !p.exists() {
-                        if let Some(proj_path) = &app.session.path {
-                            if let Some(dir) = PathBuf::from(proj_path).parent() {
-                                let cand = dir.join(&p);
-                                if cand.exists() {
-                                    p = cand;
-                                }
-                            }
-                        }
-                    }
-                    if p.exists() {
-                        jobs.push((id, it.name.clone(), p));
-                    } else {
-                        log::warn!("Fichier média introuvable sur le disque: {:?}", p);
-                    }
+        if let Some(it) = app.session.project.item(id)
+            && let ItemKind::Media(m) = &it.kind
+            && let MediaRef::File { path } = &m.media
+        {
+            let mut p = PathBuf::from(path);
+            if !p.exists()
+                && let Some(proj_path) = &app.session.path
+                && let Some(dir) = PathBuf::from(proj_path).parent()
+            {
+                let cand = dir.join(&p);
+                if cand.exists() {
+                    p = cand;
                 }
+            }
+            if p.exists() {
+                jobs.push((id, it.name.clone(), p));
+            } else {
+                log::warn!("Fichier média introuvable sur le disque: {:?}", p);
             }
         }
     }
@@ -156,20 +150,16 @@ pub fn start_transcription(app: &mut FilmcraftApp, params: &Value) -> Result<(),
         return Err("Aucun fichier média source trouvé sur le disque pour ces clips.".into());
     }
 
-    let script_path = find_transcript_script().ok_or_else(|| {
-        "Script ai-bridge/filmcraft_transcript.py introuvable.".to_string()
-    })?;
+    let script_path = find_transcript_script().ok_or_else(|| "Script ai-bridge/filmcraft_transcript.py introuvable.".to_string())?;
 
     let ma = &app.session.prefs.media_analysis;
     let raw_model = params.get("model").and_then(Value::as_str).unwrap_or(&ma.whisper_model);
     let model = raw_model.strip_prefix("whisper-").unwrap_or(raw_model).to_string();
-    let language = params.get("language").and_then(Value::as_str).map(String::from).unwrap_or_else(|| {
-        if ma.language_auto_detect || ma.default_language == "en" {
-            "fr".into()
-        } else {
-            ma.default_language.clone()
-        }
-    });
+    let language = params
+        .get("language")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .unwrap_or_else(|| if ma.language_auto_detect || ma.default_language == "en" { "fr".into() } else { ma.default_language.clone() });
     let force_whisper = params.get("force").and_then(Value::as_bool).unwrap_or(true);
 
     let (tx, rx) = mpsc::channel();
@@ -283,12 +273,7 @@ pub fn start_transcription(app: &mut FilmcraftApp, params: &Value) -> Result<(),
         let _ = tx.send(Ok(done));
     });
 
-    app.transcription_job = Some(TranscriptionJob {
-        rx,
-        cancel_flag,
-        start_time: Instant::now(),
-        clip_names,
-    });
+    app.transcription_job = Some(TranscriptionJob { rx, cancel_flag, start_time: Instant::now(), clip_names });
     app.ui.status = "Transcription en arrière-plan démarrée avec faster-whisper...".into();
     Ok(())
 }

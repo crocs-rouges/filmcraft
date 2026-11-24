@@ -1,6 +1,6 @@
 //! Effect Controls: the selected clip's effects (fixed Motion/Opacity/Time Remapping first, as in
 //! Premiere, then standard effects), generated from parameter schemas, with stopwatches and a
-//! keyframe lane on the right. Also hosts the Lumetri Color panel body (same editor, grouped).
+//! keyframe lane on the right. Also hosts the Color Grading panel body (same editor, grouped).
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use filmcraft_project::{ClipId, EffectInstance, ParamKind, ParamValue, TrackItem, TrackKind};
@@ -110,7 +110,7 @@ fn selected_clip(app: &FilmcraftApp) -> Option<(ClipId, TrackItem, TrackKind)> {
     selected_clips(app).into_iter().next()
 }
 
-pub(crate) fn all_selected_video_clips(app: &FilmcraftApp) -> Vec<ClipId> {
+fn all_selected_clips_of_kind(app: &FilmcraftApp, kind: TrackKind) -> Vec<ClipId> {
     let Some(seq) = app.session.active_sequence() else { return Vec::new() };
     app.session
         .state
@@ -118,36 +118,29 @@ pub(crate) fn all_selected_video_clips(app: &FilmcraftApp) -> Vec<ClipId> {
         .iter()
         .filter_map(|c| {
             let (tid, _) = seq.find_item(*c)?;
-            if seq.track(tid)?.kind == TrackKind::Video {
-                Some(*c)
-            } else {
-                None
-            }
+            (seq.track(tid)?.kind == kind).then_some(*c)
         })
         .collect()
 }
 
+pub(crate) fn all_selected_video_clips(app: &FilmcraftApp) -> Vec<ClipId> {
+    all_selected_clips_of_kind(app, TrackKind::Video)
+}
+
 pub(crate) fn all_selected_audio_clips(app: &FilmcraftApp) -> Vec<ClipId> {
-    let Some(seq) = app.session.active_sequence() else { return Vec::new() };
-    app.session
-        .state
-        .selection
-        .iter()
-        .filter_map(|c| {
-            let (tid, _) = seq.find_item(*c)?;
-            if seq.track(tid)?.kind == TrackKind::Audio {
-                Some(*c)
-            } else {
-                None
-            }
-        })
-        .collect()
+    all_selected_clips_of_kind(app, TrackKind::Audio)
+}
+
+fn selected_clip_targets(app: &FilmcraftApp, clip: ClipId) -> Vec<ClipId> {
+    let is_video = app.session.active_sequence().and_then(|q| q.find_item(clip).and_then(|(tid, _)| q.track(tid))).is_some_and(|t| t.kind == TrackKind::Video);
+    let sel = if is_video { all_selected_video_clips(app) } else { all_selected_audio_clips(app) };
+    if sel.contains(&clip) && sel.len() > 1 { sel } else { vec![clip] }
 }
 
 /// The selected clip (video first) and the audio linked to it when that audio is selected or
 /// linked selection is on — so clip audio FX (Parametric EQ, Custom Setup) stay visible on A/V pairs.
 /// When multiple clips are selected, prioritizes the clip under the playhead so the inspector matches the monitor.
-fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, TrackKind)> {
+pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, TrackKind)> {
     let Some(seq) = app.session.active_sequence() else { return Vec::new() };
     let picked: Vec<(ClipId, &TrackItem, TrackKind)> = app
         .session
@@ -766,9 +759,7 @@ pub(crate) fn param_row(
     let id = egui::Id::unique(("pv", clip.0, idx, pkey));
     let set = param_value_widget(app, &mut vui, e, pd, &value, clip, idx, mask, pkey, id, t, actions);
     if let Some(v) = set {
-        let is_video = app.session.active_sequence().and_then(|q| q.find_item(clip)).and_then(|(tid, _)| app.session.active_sequence()?.track(tid)).is_some_and(|t| t.kind == TrackKind::Video);
-        let sel = if is_video { all_selected_video_clips(app) } else { all_selected_audio_clips(app) };
-        let targets = if mask.is_none() && sel.contains(&clip) && sel.len() > 1 { sel } else { vec![clip] };
+        let targets = if mask.is_none() { selected_clip_targets(app, clip) } else { vec![clip] };
         for target in targets {
             actions.push(("effects.setParam".into(), with_mask(json!({"clip": target.0, "effect": idx, "param": pd.id, "value": v.clone()}))));
         }
@@ -790,10 +781,7 @@ pub(crate) fn param_row(
         icons::paint(ui.painter(), rr, Icon::Reset, if rresp.hovered() { t.text } else { t.text_dim });
         app.auto.add(&format!("effectControls.{}.{}.reset", e.effect, pkey), rr, "Reset Parameter");
         if rresp.clicked() {
-            let is_video = app.session.active_sequence().and_then(|q| q.find_item(clip)).and_then(|(tid, _)| app.session.active_sequence()?.track(tid)).is_some_and(|t| t.kind == TrackKind::Video);
-            let sel = if is_video { all_selected_video_clips(app) } else { all_selected_audio_clips(app) };
-            let targets = if sel.contains(&clip) && sel.len() > 1 { sel } else { vec![clip] };
-            for target in targets {
+            for target in selected_clip_targets(app, clip) {
                 actions.push(("effects.resetParam".into(), json!({"clip": target.0, "effect": eff_json, "param": pd.id})));
             }
         }
@@ -901,9 +889,19 @@ fn param_value_widget(
             crate::widgets::accessible_name(combo.response, crate::i18n::t(pd.label));
         }
         (ParamKind::Color, ParamValue::Color(c)) => {
-            let mut rgba = egui::Rgba::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
-            if egui::color_picker::color_edit_button_rgba(vui, &mut rgba, egui::color_picker::Alpha::Opaque).changed() {
-                set = Some(json!([rgba.r(), rgba.g(), rgba.b(), rgba.a()]));
+            // A colour parameter holds sRGB-encoded components, not linear ones: `ultra_key`
+            // encodes each pixel with `effects::enc` (linear → sRGB) before comparing it with the
+            // key colour, which it uses as it is stored (`render/src/vfx/color.rs`). egui's `Rgba`
+            // is linear, so reading the parameter through it showed the wrong colour — Ultra Key's
+            // default `[0.0, 0.8, 0.2]` is `#00cc33`, but the picker opened on `#00e77c`. Reading
+            // and writing it as `Color32` keeps the swatch, the picker and the hex field agreed.
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let mut srgb = egui::Color32::from_rgb(q(c[0]), q(c[1]), q(c[2]));
+            let sw = egui::color_picker::color_edit_button_srgba(vui, &mut srgb, egui::color_picker::Alpha::Opaque);
+            app.auto.add(&format!("effectControls.{}.{}.swatch", e.effect, pkey), sw.rect, pd.label);
+            if sw.changed() {
+                // `Alpha::Opaque` doesn't edit alpha, so the parameter keeps the one it had.
+                set = Some(json!([srgb.r() as f32 / 255.0, srgb.g() as f32 / 255.0, srgb.b() as f32 / 255.0, c[3]]));
             }
             // Eyedropper: arm it, then click a pixel in the Program monitor (Esc cancels)
             let target = crate::state::Eyedropper { clip: clip.0, effect: idx, param: pd.id.to_string(), mask };
@@ -912,6 +910,27 @@ fn param_value_widget(
             app.auto.add(&format!("effectControls.{}.{}.eyedropper", e.effect, pkey), drop.rect, "Eyedropper");
             if drop.clicked() {
                 app.ui.eyedropper = if armed { None } else { Some(target) };
+            }
+            // `#rrggbb`, for the colour you already know: a green screen's published value, a
+            // brand colour, one read off another shot. While the field has focus it shows what is
+            // typed, even when that isn't a colour yet (one character into `#00ff00`); each valid
+            // colour is applied as it comes, and leaving shows the kept one again. Same handling
+            // as the hex field in Settings ▸ Appearance.
+            let hex_id = id.with("hex");
+            let mut text = vui.data(|m| m.get_temp::<String>(hex_id)).unwrap_or_else(|| filmcraft_color::to_hex([c[0], c[1], c[2], 1.0]));
+            let h = vui.add(egui::TextEdit::singleline(&mut text).desired_width(70.0).font(egui::TextStyle::Monospace));
+            app.auto.add(&format!("effectControls.{}.{}.hex", e.effect, pkey), h.rect, "Hex");
+            if h.has_focus() {
+                vui.data_mut(|m| m.insert_temp(hex_id, text.clone()));
+            } else {
+                vui.data_mut(|m| m.remove::<String>(hex_id));
+            }
+            if h.changed()
+                && let Some(v) = filmcraft_color::parse_hex(&text)
+            {
+                // The swatch is `Alpha::Opaque`, so a typed colour leaves this parameter's alpha
+                // alone, whether six digits were typed or eight.
+                set = Some(json!([v[0], v[1], v[2], c[3]]));
             }
         }
         (ParamKind::Path, _) => {
@@ -980,7 +999,7 @@ fn param_value_widget(
                 vui.data_mut(|d| d.remove::<String>(id));
             }
         }
-        // Lumetri's Input LUT / Look LUT: the Lumetri Color panel's menu (it showed only the name, #1123)
+        // Color Grading's Input LUT / Look LUT: the Color Grading panel's menu (it showed only the name, #1123)
         (ParamKind::Text, ParamValue::Text(cur)) => {
             let input = pd.id == "input_lut";
             let auto_id = format!("effectControls.{}.{}", e.effect, pkey);
@@ -1064,7 +1083,7 @@ fn keyframe_menu(
     }
 }
 
-/// Lumetri Color panel: edits (or adds) the Lumetri effect on the selected clip, grouped by section.
+/// Color Grading panel: edits (or adds) the Color Grading effect on the selected clip, grouped by section.
 pub fn lumetri_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let Some((clip, it, _)) = selected_clip(app) else {
@@ -1075,7 +1094,7 @@ pub fn lumetri_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)).id_salt("lumetri"));
     bui.label(egui::RichText::new(tlf!("Master · {name}", name = it.name)).color(t.text_dim));
     let Some(idx) = idx else {
-        if bui.button(tl!("Add Lumetri Color to clip")).clicked() {
+        if bui.button(tl!("Add Color Grading to clip")).clicked() {
             let _ = app.session.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"}));
         }
         return;
@@ -1133,9 +1152,13 @@ pub fn lumetri_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             actions.push(json!({"clip": clip.0, "effect": idx, "param": pd.id, "value": pd.default.as_f64().unwrap_or(0.0)}));
                         }
                     } else if let ParamValue::Color(c) = v {
-                        let mut rgba = egui::Rgba::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
-                        if egui::color_picker::color_edit_button_rgba(ui, &mut rgba, egui::color_picker::Alpha::Opaque).changed() {
-                            actions.push(json!({"clip": clip.0, "effect": idx, "param": pd.id, "value": [rgba.r(), rgba.g(), rgba.b(), 1.0]}));
+                        // sRGB-encoded, as in `param_row`: Lumetri's tints are the same kind of
+                        // colour parameter, so they must not be read through egui's linear `Rgba`.
+                        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        let mut srgb = egui::Color32::from_rgb(q(c[0]), q(c[1]), q(c[2]));
+                        if egui::color_picker::color_edit_button_srgba(ui, &mut srgb, egui::color_picker::Alpha::Opaque).changed() {
+                            let v = [srgb.r() as f32 / 255.0, srgb.g() as f32 / 255.0, srgb.b() as f32 / 255.0, 1.0];
+                            actions.push(json!({"clip": clip.0, "effect": idx, "param": pd.id, "value": v}));
                         }
                     }
                 });
@@ -1251,10 +1274,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             if nx.is_some() || ny.is_some() {
                                 let val_json = json!([nx.unwrap_or(v.x), ny.unwrap_or(v.y)]);
                                 for target in &v_targets {
-                                    actions.push((
-                                        "effects.setParam".into(),
-                                        json!({"clip": target.0, "effect": "motion", "param": p, "value": val_json}),
-                                    ));
+                                    actions.push(("effects.setParam".into(), json!({"clip": target.0, "effect": "motion", "param": p, "value": val_json})));
                                 }
                             }
                         }
@@ -1317,7 +1337,8 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     );
                     if let Some(nv) = nv {
                         for target in &v_targets {
-                            let needs_crop = app.session.active_sequence().and_then(|q| q.find_item(*target)).map_or(false, |(_, item)| item.effect("crop").is_none());
+                            let needs_crop =
+                                app.session.active_sequence().and_then(|q| q.find_item(*target)).is_some_and(|(_, item)| item.effect("crop").is_none());
                             if needs_crop {
                                 actions.push(("effects.apply".into(), json!({"clips": [target.0], "effect": "crop"})));
                             }
@@ -1398,7 +1419,7 @@ pub(crate) fn row_fill(r: Rect) -> Rect {
     Rect::from_min_max(pos2(r.min.x + 1.0, r.min.y), r.max)
 }
 
-/// Run the panel's actions (also the Lumetri Color panel's). Parameter changes made
+/// Run the panel's actions (also the Color Grading panel's). Parameter changes made
 /// while the mouse button is down (a drag) share one undo step, which the first change of each
 /// press begins (#201); typed values and clicks stay separate steps. A drag value only changes once
 /// the mouse moves, after the press frame, so the press that already began a step is remembered by
